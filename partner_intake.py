@@ -2294,6 +2294,9 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                                  "diff": diff, "facts_diff": facts_diff, "reactivate": reactivate, "images": images, "has_photo_source": has_photo,
                                  "link_source": u.get("link_source"),
                                  "duplicates": dup_ids,
+                                 # «pārbaudīt» iemeslu sastāvdaļas — ja tips atnāk vēlāk (no ss.lv), nosacījumu pārrēķina, ne pieņem
+                                 "addr_ok": bool(a_out["address_known"] or (bp or {}).get("how") in ("name", "agent")),
+                                 "price_missing_raw": bool(price_missing),
                                  "needs_review": needs_review})
                 a_out["units"].append(unit_out)
                 report["summary"]["units"] += 1
@@ -2313,11 +2316,21 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                     _u["space_type"] = _own[0]["space_group"]
                     _u["space_type_source"] = "sslv"
                     if _u.get("decision") == "review" and _u.get("needs_review") and _u.get("status") == "new":
-                        # vienīgais iemesls «pārbaudīt» bija tips → tagad gatavs pievienošanai
-                        _u["needs_review"] = False
-                        _u["decision"] = "create"
-                        report["summary"]["needs_review"] -= 1
-                        report["summary"]["ready"] += 1
+                        # to pašu «pārbaudīt» nosacījumu pārrēķina ar jauno tipu (Zaļā 2026-11-28): zema AI pārliecība vai
+                        # nezināma adrese → paliek «pārbaudīt»; tikai cena trūkst → «izlaist» (kā 2026-11-14 noteikums)
+                        _conf_ok = float(_u.get("confidence") or 0) >= 0.6
+                        _addr_ok = bool(_u.get("addr_ok"))
+                        _pm = bool(_u.get("price_missing_raw"))
+                        if _conf_ok and _addr_ok and not _pm:
+                            _u["needs_review"] = False
+                            _u["decision"] = "create"
+                            report["summary"]["needs_review"] -= 1
+                            report["summary"]["ready"] += 1
+                        elif _pm and _addr_ok:
+                            _u["needs_review"] = False
+                            _u["decision"] = "skip"
+                            _u["price_missing"] = True
+                            report["summary"]["needs_review"] -= 1
             # mūsu telpas šajā ēkā, kuru partnera sarakstā nav → piedāvā atzīmēt kā iznomātas VIENMĒR (agrāk tikai, ja
             # AI nolēma «saraksts pilns» — Domuss 2026-10-24: AI teica «nē», un Ganību d. 25d 1512 m² netika ieteikts).
             # Ķeksis pēc noklusējuma (Raimonds 2026-10-24): atsūtīts dokuments (PDF/Excel) ar telpām vai vairākas telpas
