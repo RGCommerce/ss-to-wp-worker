@@ -1534,6 +1534,12 @@ def _alt_areas(u: dict) -> list[float]:
     return [x for x in dict.fromkeys(out) if x]
 
 
+# ss.lv sadaļa (scrape_inbox.listing_type) → mūsu telpu grupa; inbox Space_group AI neaizpilda, bet sadaļa pasaka, kas tas ir
+_SSLV_TYPE_GROUP = {"offices": "Birojs", "biroji": "Birojs", "stores": "Tirdzniecība", "veikali": "Tirdzniecība",
+                    "salons": "Tirdzniecība", "storage": "Noliktava", "hangars": "Noliktava", "garages": "Noliktava",
+                    "production_facilities": "Ražošana", "restaurants": "Restorans/Cafe", "service_centers": "Autoserviss"}
+
+
 def _inbox_candidates(conn, street: str, city: Optional[str], floor: str, area: Optional[float], approx: bool,
                       alt_areas: Optional[list[float]] = None) -> list[dict]:
     """ss.lv inbox: tā pati iela + stāvs + platība (vai alternatīvā neto platība) → tie paši sludinājumi (foto avots)."""
@@ -1542,7 +1548,7 @@ def _inbox_candidates(conn, street: str, city: Optional[str], floor: str, area: 
         return []
     rows = conn.execute(
         """SELECT id, street, area_m2, floor, price, link, is_agent, date_posted, last_updated, skip_reason, phone_numbers,
-                  first_seen_at, republish_count
+                  first_seen_at, republish_count, "Space_group" AS space_group, listing_type
              FROM properties.scrape_inbox
             WHERE translate(lower(street),'āēīōūčšžģķļņŗ','aeiouczsgklnr') ~ %s
               AND (%s = '' OR lower(coalesce(city,'')) LIKE %s)
@@ -1577,6 +1583,7 @@ def _inbox_candidates(conn, street: str, city: Optional[str], floor: str, area: 
                     "first_seen": str(r.get("first_seen_at") or "")[:10] or None,
                     "date_posted": str(r.get("date_posted") or "")[:10] or None,
                     "republish": r.get("republish_count"),
+                    "space_group": r.get("space_group") if r.get("space_group") in SPACE_GROUPS else _SSLV_TYPE_GROUP.get(str(r.get("listing_type") or "").lower()),
                     "same_room_score": round(score, 2), "floor_ok": floor_ok,
                     "via_alt_area": None if primary else alt_hit})
     # score, tad īpašnieks pirms aģenta, tad jaunākais (Raimonds 2026-10-26: «rāda to, kas nav aģents, ja tāds ir»)
@@ -2240,6 +2247,10 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                     # atzīmēts «iznomāts», bet partneris to atkal piedāvā → atjaunot kā brīvu
                     reactivate = match.get("occupancy_status") == "occupied"
                     facts_diff = _facts_diff(conn, int(match["id"]), u.get("facts"))
+                    if not u.get("space_type") and match.get("Space_group") in SPACE_GROUPS:
+                        # tabulā funkcijas nav, bet telpa JAU ir DB → tips no mūsu sludinājuma, ne «nav» (Raimonds 2026-11-28)
+                        u["space_type"] = match["Space_group"]
+                        u["space_type_source"] = "db"
                 elif len(cands) > 1:
                     status = "ambiguous"
                 pdf_imgs = _pdf_images_for_unit(d, meta, u) if addr.get("street") or addr.get("building_name") else {"photos": [], "plans": []}
@@ -2293,6 +2304,20 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                     report["summary"]["ready"] += 1
             a_out["contact_phone"] = _resolve_contact_phone(conn, report.get("partner") or {}, bp, ours, a_out["units"])
             _mark_own_sslv(a_out["contact_phone"], a_out["units"])
+            for _u in a_out["units"]:
+                if _u.get("space_type") or _u.get("status") == "match":
+                    continue
+                _own = [c for c in ((_u.get("images") or {}).get("sslv_inbox") or []) if c.get("own") and c.get("space_group") in SPACE_GROUPS]
+                if _own:
+                    # partnera paša ss.lv sludinājums par šo telpu saka, kas tā ir (Tēraudlietuves 22 306. kab. → Birojs)
+                    _u["space_type"] = _own[0]["space_group"]
+                    _u["space_type_source"] = "sslv"
+                    if _u.get("decision") == "review" and _u.get("needs_review") and _u.get("status") == "new":
+                        # vienīgais iemesls «pārbaudīt» bija tips → tagad gatavs pievienošanai
+                        _u["needs_review"] = False
+                        _u["decision"] = "create"
+                        report["summary"]["needs_review"] -= 1
+                        report["summary"]["ready"] += 1
             # mūsu telpas šajā ēkā, kuru partnera sarakstā nav → piedāvā atzīmēt kā iznomātas VIENMĒR (agrāk tikai, ja
             # AI nolēma «saraksts pilns» — Domuss 2026-10-24: AI teica «nē», un Ganību d. 25d 1512 m² netika ieteikts).
             # Ķeksis pēc noklusējuma (Raimonds 2026-10-24): atsūtīts dokuments (PDF/Excel) ar telpām vai vairākas telpas
