@@ -235,7 +235,7 @@ def build_analysis(src: dict, rows: list[dict], street: str, city: str, district
             "ref": ref, "building_part": r.get("part") or None, "floor": r.get("floor") or None,
             "area_m2": area, "area_approx": False, "space_type": _space_type(r["func"], r.get("notes") or "", dominant, r.get("floor")),
             "deal": "rent", "rent_per_m2_min": rate, "rent_total": total,
-            "condition": ("jāremontē" if re.search(r"remont", (r.get("notes") or "").lower()) else None),
+            "condition": ("jāremontē" if re.search(NEEDS_REPAIR_RE, (r.get("notes") or "").lower()) else None),
             "available_from": m.group(1) if m else "tagad",
             "features": [], "description_lv": "", "partner_notes": (r.get("notes") or "")[:400],
             "offer_type": "standard", "confidence": 1.0,
@@ -544,6 +544,10 @@ FACT_GUARDS: dict[str, str] = {
 }
 
 
+NEEDS_REPAIR_RE = r"bez remont|nav remont|vajag remont|nepiecieš\w* remont|jāremont|jaremont|prasa remont|remont\w* nepiecieš"
+REPAIRED_RE = r"izremont|pēc remont|pec remont|svaig\w* remont|renovēt|renovet|remontēt[as]?\b|remontet[as]?\b"
+
+
 def _guard(note: str, facts: dict) -> dict:
     low = (note or "").lower()
     out = {}
@@ -585,6 +589,11 @@ def _guard(note: str, facts: dict) -> dict:
         m = re.search(r"\b([2-4])\s*wc\b", low)
         shared = "koplieto" in low
         out["cik_WC"] = f"{m.group(1) if m else 1} WC {'koplietošanā' if shared else 'telpā'}" if not (shared and m and int(m.group(1)) > 2) else "2 WC koplietošanā"
+    # remonts — vārdi noteic, ne AI (Raimonds 2026-11-29: «bez remonta» = nepieciešams remonts, «izremontēta» = labs)
+    if re.search(NEEDS_REPAIR_RE, low):
+        out["Space_condition"] = "Nepieciešams remonts"
+    elif re.search(REPAIRED_RE, low) and not re.search(r"daļēj|dalej", low):
+        out["Space_condition"] = "Labs"
     return out
 
 
