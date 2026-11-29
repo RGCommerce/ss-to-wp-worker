@@ -1062,8 +1062,9 @@ def _actionable(report: dict) -> dict:
     new = updates = missing = 0
     for a in report.get("addresses") or []:
         for u in a.get("units") or []:
-            if u.get("remembered") or u.get("price_missing"):
-                continue   # jau izlemts / bez cenas (tikai izlaist) — nav ko darīt
+            if u.get("remembered") or u.get("price_missing") or u.get("low_fee") or u.get("similar_to"):
+                continue   # jau izlemts / bez cenas / komisija < 200 € / līdzīga jau ir (tikai izlaist) — nav ko darīt
+                # (Tēraudlietuves 22 pēc apstiprināšanas atkal prasīja apstiprināt 17 «izlaist», Raimonds 2026-11-29)
             if u.get("sslv_gone"):
                 missing += 1   # jāredz, ka pazudis
             elif u.get("status") != "match":
