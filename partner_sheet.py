@@ -250,6 +250,15 @@ def build_analysis(src: dict, rows: list[dict], street: str, city: str, district
                 pass
         if facts:
             u["facts"] = facts   # «Par telpu» priekšaizpilde (panelis); apstiprinot iet uz listingu kā aģenta fakti
+        # ēdināšana (ēdnīca, kafejnīca, restorāns, virtuve…) → tips Restorans/Cafe + «der arī kā» PVD (Raimonds 2026-11-29)
+        _food_func = r"ēdin|edin|ēdn|edn|ēdien|edien|kafej|restor|bistro|virtuv|bār\b|bar\b"
+        _food_note = r"ēdin|edin|ēdnīc|ednic|kafejn|restor|bistro"   # piezīmēs tikai nepārprotami (ne «sava virtuve» birojā)
+        _in_func = bool(re.search(_food_func, f"{r.get('func') or ''} {r.get('room') or ''}".lower()))   # «Ēdnīca/studija» mēdz būt telpas kolonnā
+        if _in_func or re.search(_food_note, (r.get("notes") or "").lower()):
+            if _in_func or not u.get("space_type"):
+                u["space_type"] = "Restorans/Cafe"   # «Ēdnīca/studija» = ēdināšana, ne studija
+            if "PVD" not in (u.get("potential_space_groups") or []):
+                u["potential_space_groups"] = list(u.get("potential_space_groups") or []) + ["PVD"]
         units.append(u)
     return {
         "is_vacancy_offer": True,

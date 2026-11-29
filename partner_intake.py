@@ -144,6 +144,9 @@ def _floor_norm(v: Any) -> str:
     return s
 
 
+LOW_FEE_EUR = 200.0   # nomas maksa (= komisija) zem šīs → jaunu telpu automātiski izlaiž (Raimonds 2026-11-29)
+
+
 def _is_sale_like(units: list[dict]) -> bool:
     """Pārdošana / investīciju objekts / zeme — katra telpa ir cita, «līdzīgo» apvienošana neattiecas."""
     return any((u.get("deal") == "sale") or str(u.get("space_type") or "") in ("Investīciju objekts", "Zeme") for u in units)
@@ -2291,8 +2294,10 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                             "review" if (needs_review and status != "match") else
                             ("update" if (status == "match" and (diff or reactivate or facts_diff)) else
                              ("keep" if status == "match" else "create")))
+                low_fee = False   # aizpilda pēc tipa piešķiršanas (zemāk, pirms līdzīgo telpu bloka)
                 unit_out = {k: v for k, v in u.items() if not k.startswith("_")}
                 unit_out.update({"idx": idx, "floor_norm": floor, "status": status, "decision": decision, "price_missing": only_price,
+                                 "low_fee": low_fee,
                                  "matched_listing": {k: (str(v) if isinstance(v, datetime) else v)
                                                      for k, v in match.items()} if match else None,
                                  "candidates": [int(c["id"]) for c in cands] if status == "ambiguous" else [],
@@ -2384,6 +2389,20 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                         "sheet_note": sheet_note,
                     })
                 report["summary"]["missing"] += len(a_out["missing_in_list"])
+            # MAZA KOMISIJA (Raimonds 2026-11-29): nomas maksa < 200 €/mēn (= komisija) → jaunu telpu DB nevajag → «izlaist»
+            # (aģents var pārslēgt). Tikai nomai, tikai jaunām «pievienot»; pēc tipa piešķiršanas, pirms līdzīgo telpu bloka.
+            for _u in a_out["units"]:
+                if _u.get("status") != "new" or _u.get("decision") != "create" or _u.get("deal") == "sale":
+                    continue
+                _rt = _u.get("rent_total")
+                _ua = _num(_u.get("area_m2"))
+                if _rt is None and _ua and _u.get("rent_per_m2_min"):
+                    _rt = float(_ua) * float(_u["rent_per_m2_min"])
+                if _rt is not None and float(_rt) < LOW_FEE_EUR:
+                    _u["decision"] = "skip"
+                    _u["low_fee"] = True
+                    report["summary"]["ready"] -= 1
+                    report["summary"]["low_fee"] = report["summary"].get("low_fee", 0) + 1
             # LĪDZĪGAS TELPAS (Raimonds 2026-11-29): tas pats stāvs + tips + ~tā pati platība (Tēraudlietuves 22 — daudz 15 m²
             # biroju 2./3. stāvā) → mājaslapā/DB vajag VIENU paraugu, ne piecus vienādus. Ja tāda jau ir DB (brīva) vai sakrīt
             # šajā sarakstā, jauno piedāvā «izlaist» ar norādi; ja nav — pirmā paliek «pievienot», pārējās «izlaist».
