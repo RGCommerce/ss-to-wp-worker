@@ -3013,6 +3013,26 @@ def refresh_intake(intake_id: str) -> dict:
         return {"refreshed": False}
     if meta.get("status") not in ("new", "ready") or not (d / "analysis.json").is_file():
         return {"refreshed": False}
+    if meta.get("source") == "sheet":
+        # reģistra piezīmju fakti pēc jaunākajiem noteikumiem (kešs → bez AI): «bez remonta» = Nepieciešams remonts
+        # (Raimonds 2026-11-29) arī jau nolasītās ieplūdēs, ne tikai nākamajā skenējumā
+        try:
+            import partner_sheet
+            analysis = json.loads((d / "analysis.json").read_text(encoding="utf-8"))
+            units = [u for a in analysis.get("addresses") or [] for u in a.get("units") or []]
+            notes = [str(u.get("partner_notes") or "") for u in units]
+            if any(n.strip() for n in notes):
+                fresh = partner_sheet.notes_to_facts(notes)
+                for u, f in zip(units, fresh):
+                    keep = {k: v for k, v in (u.get("facts") or {}).items() if k == "available_from"}
+                    merged = {**(f or {}), **keep}
+                    if merged:
+                        u["facts"] = merged
+                    elif "facts" in u:
+                        u.pop("facts", None)
+                (d / "analysis.json").write_text(json.dumps(analysis, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception as e:
+            logger.warning("partner_intake: refresh facts %s: %s", intake_id, e)
     try:
         report = reconcile(intake_id)
     except Exception as e:
