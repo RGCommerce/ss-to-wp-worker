@@ -2667,10 +2667,11 @@ def _apply_facts_after(conn, report: dict, result: dict, prev: dict, prev_create
             facts = _clean_unit_facts((unit_fields.get(str(u["idx"])) or {}).get("facts"))
             potential = list(u.get("_potential") or [])
             comment = str((unit_fields.get(str(u["idx"])) or {}).get("comment") or "").strip()[:4000]
+            todo = bool((unit_fields.get(str(u["idx"])) or {}).get("todo"))
             dec = str(unit_dec.get(str(u["idx"]), u.get("decision")) or "")
             if dec == "keep" and u.get("facts_diff"):
                 facts = {}   # «jau ir DB — nemainīt» = partnera piezīmju faktus neraksta pāri
-            if not facts and not potential and not comment:
+            if not facts and not potential and not comment and not todo:
                 continue
             lid = None
             try:
@@ -2683,6 +2684,23 @@ def _apply_facts_after(conn, report: dict, result: dict, prev: dict, prev_create
                     continue
                 _apply_unit_facts(conn, lid, facts)
                 _apply_potential(conn, lid, potential)
+                if todo:
+                    # «To-do» (Raimonds 2026-11-29): apstiprinot rodas darbs aģentam — noskaidrot par telpu (adrese, stāvs, m²,
+                    # cena, iedotā info); atkārtoti apstiprinot nedublē
+                    _fl = u.get("floor_norm") or u.get("floor") or ""
+                    _ar = _num(u.get("area_m2"))
+                    _pr = u.get("rent_total") or (u.get("rent_per_m2_min") and _ar and round(float(_ar) * float(u["rent_per_m2_min"]), 2))
+                    _bits = [addr.get("street") or addr.get("building_name") or "?", f"{_fl}. st" if str(_fl).isdigit() else str(_fl),
+                             f"{_ar} m²" if _ar else "", f"{_pr} €/mēn" if _pr else "", (u.get("partner_notes") or "")[:80]]
+                    _title = "Noskaidrot par telpu: " + " · ".join(str(b) for b in _bits if b)
+                    _dup = conn.execute("SELECT 1 FROM properties.tasks WHERE listing_id=%s AND title=%s AND status<>'pabeigts' LIMIT 1",
+                                        (lid, _title[:300])).fetchone()
+                    if not _dup:
+                        conn.execute("""INSERT INTO properties.tasks (title, status, listing_id, building_profile_id, source, agent, priority)
+                                        VALUES (%s, 'jarikojas', %s, %s, 'manual', %s, 'Vidēja')""",
+                                     (_title[:300], lid, (addr.get("bp") or {}).get("id"), requested_by))
+                        conn.commit()
+                        result.setdefault("todos", []).append(lid)
                 if comment:
                     # aģenta komentārs importa stadijā («neesmu drošs, vai šis ir īstais birojs…») → sludinājuma
                     # komentārs (panelī pie sludinājuma, mājaslapā neiet); atkārtoti apstiprinot nedublē
