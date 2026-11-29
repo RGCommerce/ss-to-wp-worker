@@ -2336,34 +2336,6 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                             _u["decision"] = "skip"
                             _u["price_missing"] = True
                             report["summary"]["needs_review"] -= 1
-            # LĪDZĪGAS TELPAS (Raimonds 2026-11-29): tas pats stāvs + tips + ~tā pati platība (Tēraudlietuves 22 — daudz 15 m²
-            # biroju 2./3. stāvā) → mājaslapā/DB vajag VIENU paraugu, ne piecus vienādus. Ja tāda jau ir DB (brīva) vai sakrīt
-            # šajā sarakstā, jauno piedāvā «izlaist» ar norādi; ja nav — pirmā paliek «pievienot», pārējās «izlaist».
-            # Aģents vienmēr var pārslēgt uz «Pievienot». Tikai nomai (pārdošanā/investīcijās katra ir cita).
-            if not _is_sale_like(a_out["units"]):
-                _reps: list[tuple[str, str, float, str]] = []
-                for l in ours:
-                    _la = _num(l.get("area_m2"))
-                    if l.get("occupancy_status") != "occupied" and not l.get("_variant") and _la and l.get("Space_group"):
-                        _reps.append((_floor_digits(l.get("floor")), str(l["Space_group"]), float(_la), f"#{int(l['id'])}"))
-                for _u in a_out["units"]:
-                    _ua = _num(_u.get("area_m2"))
-                    if _u.get("status") == "match" and _ua and _u.get("space_type") and (_u.get("matched_listing") or {}).get("id"):
-                        _reps.append((_floor_digits(_u.get("floor_norm")), str(_u["space_type"]), float(_ua), f"#{int(_u['matched_listing']['id'])}"))
-                for _u in a_out["units"]:
-                    _ua = _num(_u.get("area_m2"))
-                    _fd = _floor_digits(_u.get("floor_norm"))
-                    if _u.get("status") != "new" or _u.get("decision") != "create" or not _ua or not _u.get("space_type") or not _fd:
-                        continue
-                    _hit = next((r for r in _reps if r[0] == _fd and r[1] == _u["space_type"]
-                                 and abs(r[2] - float(_ua)) <= max(2.0, 0.12 * max(r[2], float(_ua)))), None)
-                    if _hit:
-                        _u["decision"] = "skip"
-                        _u["similar_to"] = _hit[3]
-                        report["summary"]["ready"] -= 1
-                        report["summary"]["similar"] = report["summary"].get("similar", 0) + 1
-                    else:
-                        _reps.append((_fd, str(_u["space_type"]), float(_ua), f"telpa «{_u.get('ref') or '#' + str(_u.get('idx'))}»"))
             # mūsu telpas šajā ēkā, kuru partnera sarakstā nav → piedāvā atzīmēt kā iznomātas VIENMĒR (agrāk tikai, ja
             # AI nolēma «saraksts pilns» — Domuss 2026-10-24: AI teica «nē», un Ganību d. 25d 1512 m² netika ieteikts).
             # Ķeksis pēc noklusējuma (Raimonds 2026-10-24): atsūtīts dokuments (PDF/Excel) ar telpām vai vairākas telpas
@@ -2412,6 +2384,39 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
                         "sheet_note": sheet_note,
                     })
                 report["summary"]["missing"] += len(a_out["missing_in_list"])
+            # LĪDZĪGAS TELPAS (Raimonds 2026-11-29): tas pats stāvs + tips + ~tā pati platība (Tēraudlietuves 22 — daudz 15 m²
+            # biroju 2./3. stāvā) → mājaslapā/DB vajag VIENU paraugu, ne piecus vienādus. Ja tāda jau ir DB (brīva) vai sakrīt
+            # šajā sarakstā, jauno piedāvā «izlaist» ar norādi; ja nav — pirmā paliek «pievienot», pārējās «izlaist».
+            # Aģents vienmēr var pārslēgt uz «Pievienot». Tikai nomai (pārdošanā/investīcijās katra ir cita).
+            # Iet PĒC «nav sarakstā» aprēķina (paraugs nedrīkst būt iznomājamā telpa).
+            if not _is_sale_like(a_out["units"]):
+                _reps: list[tuple[str, str, float, str]] = []
+                # DB paraugs = tikai telpa, kas PALIEK brīva: sakritusī (zemāk) vai «nav sarakstā» bez ķekša («mūsu DB, tabulā
+                # nav»). Ieķeksētās (tabulā vairs nav / dublikāts) apstiprinot tiks iznomātas — tās nedrīkst būt paraugs, citādi
+                # mājaslapā šim stāvam/tipam nepaliek neviena (Zaļā 2026-11-29).
+                _keep_ids = {int(m["id"]) for m in a_out["missing_in_list"] if not m.get("default_checked")}
+                for l in ours:
+                    _la = _num(l.get("area_m2"))
+                    if int(l["id"]) in _keep_ids and _la and l.get("Space_group"):
+                        _reps.append((_floor_digits(l.get("floor")), str(l["Space_group"]), float(_la), f"#{int(l['id'])}"))
+                for _u in a_out["units"]:
+                    _ua = _num(_u.get("area_m2"))
+                    if _u.get("status") == "match" and _ua and _u.get("space_type") and (_u.get("matched_listing") or {}).get("id"):
+                        _reps.append((_floor_digits(_u.get("floor_norm")), str(_u["space_type"]), float(_ua), f"#{int(_u['matched_listing']['id'])}"))
+                for _u in a_out["units"]:
+                    _ua = _num(_u.get("area_m2"))
+                    _fd = _floor_digits(_u.get("floor_norm"))
+                    if _u.get("status") != "new" or _u.get("decision") != "create" or not _ua or not _u.get("space_type") or not _fd:
+                        continue
+                    _hit = next((r for r in _reps if r[0] == _fd and r[1] == _u["space_type"]
+                                 and abs(r[2] - float(_ua)) <= max(2.0, 0.12 * max(r[2], float(_ua)))), None)
+                    if _hit:
+                        _u["decision"] = "skip"
+                        _u["similar_to"] = _hit[3]
+                        report["summary"]["ready"] -= 1
+                        report["summary"]["similar"] = report["summary"].get("similar", 0) + 1
+                    else:
+                        _reps.append((_fd, str(_u["space_type"]), float(_ua), f"telpa «{_u.get('ref') or '#' + str(_u.get('idx'))}»"))
             all_matched |= matched_ids
             report["addresses"].append(a_out)
     # telpa, kas sakrita citā adresē, ir sarakstā → nav «iznomāta» (FLEX 112003–7 bija ieķeksētas zem Skanstes 50, 2026-11-02)
