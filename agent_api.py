@@ -24,6 +24,7 @@ DB: properties.building_profiles, properties.listings, properties.agent_drafts
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 import os
 import re
@@ -37,6 +38,8 @@ import psycopg
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).parent))
 import agent_publish  # noqa: E402
