@@ -2972,6 +2972,13 @@ def apply(intake_id: str, decisions: dict, requested_by: Optional[str], wp_user_
     d = INTAKE_DIR / intake_id
     report = json.loads((d / "report.json").read_text(encoding="utf-8"))
     partner = report.get("partner") or {}
+    # ss.lv saites, kurās TAGAD ir cits sludinājums (bildes ņemtas no agrākās pārbaudītās versijas) → listingam tās
+    # nepiesien, citādi skrāperis/cenu sinhronizācija/dublikātu sargs pēc tām atrastu svešu sludinājumu (2026-11-29)
+    try:
+        _gc = json.loads((d / "sslv_gallery_cache.json").read_text(encoding="utf-8")) if (d / "sslv_gallery_cache.json").is_file() else {}
+        stale_links: set[str] = set((_gc.get("__stale__") or {}).keys())
+    except Exception:
+        stale_links = set()
     want_at = (decisions.get("report_at") or "").strip()
     if want_at and report.get("generated_at") and want_at != report["generated_at"]:
         raise ApplyError("Reports pa to laiku pārlasīts — pārlādē lapu un pārskati lēmumus vēlreiz")
@@ -3102,7 +3109,7 @@ def apply(intake_id: str, decisions: dict, requested_by: Optional[str], wp_user_
                     _bind_to = int(dec[5:])
                 elif dec in ("keep", "update") and (u.get("matched_listing") or {}).get("id"):
                     _bind_to = int(u["matched_listing"]["id"])
-                if _bind_to and u.get("sslv_link") and _bind_sslv_link(conn, _bind_to, u["sslv_link"]):
+                if _bind_to and u.get("sslv_link") and _bare_sslv(u["sslv_link"]) not in stale_links and _bind_sslv_link(conn, _bind_to, u["sslv_link"]):
                     result.setdefault("notes", []).append(f"#{_bind_to} ← ss.lv {_bare_sslv(u['sslv_link'])}")
                 if isinstance(dec, str) and dec.startswith("link:"):
                     # aģents zina, ka partnera telpa = mūsu esošais listings, lai gan platība/stāvs atšķiras
@@ -3211,7 +3218,10 @@ def apply(intake_id: str, decisions: dict, requested_by: Optional[str], wp_user_
                         })
                         lid = int(res["queued"][0]["listing_id"])
                         result["created"].append(lid)
-                        if u.get("sslv_link"):
+                        if u.get("sslv_link") and _bare_sslv(u["sslv_link"]) in stale_links:
+                            result.setdefault("notes", []).append(
+                                f"telpa #{u['idx']}: ss.lv saite nav piesieta — tajā tagad cits sludinājums; bildes no agrākās versijas")
+                        elif u.get("sslv_link"):
                             # DUBLIKĀTU SARGS (2026-10-30): bez linka skrāpera inbox_to_listings to pašu ss.lv sludinājumu ievilktu
                             # vēlreiz kā source=sslv (composite atslēga nesakrīt — cita ielas rakstība/stāvs) → link + inbox atzīme
                             try:
@@ -4127,6 +4137,7 @@ def unit_image_candidates(intake_id: str, idx: str, prepare: bool = False, pick:
                     # joprojām ir šīs telpas bildes → ņem tās (Raimonds 2026-11-29)
                     cache[link] = fb_alive
                     why_map.pop(link, None)
+                    cache.setdefault("__stale__", {})[link] = why
                     out["sslv_note"] = f"ss.lv saitē tagad cits sludinājums ({why}) — bildes no agrākās versijas ({fb.get('at')}), kad tā bija šī telpa"
                 elif not ok:
                     cache[link] = []
@@ -4166,6 +4177,7 @@ def unit_image_candidates(intake_id: str, idx: str, prepare: bool = False, pick:
             if fb_alive:
                 cache[link] = fb_alive
                 out["sslv_note"] = f"ss.lv saitē tagad cits sludinājums ({why_map[link].get('why')}) — bildes no agrākās versijas ({fb.get('at')}), kad tā bija šī telpa"
+                cache.setdefault("__stale__", {})[link] = why_map[link].get("why")
                 why_map.pop(link, None)
                 empty_at.pop(link, None)
                 cache["__empty_at__"] = empty_at
