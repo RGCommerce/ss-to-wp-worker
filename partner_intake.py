@@ -3846,6 +3846,57 @@ def resume_pending_images() -> int:
     return started
 
 
+def _gal_store_path() -> Path:
+    return INTAKE_DIR / "_sslv_galleries.json"
+
+
+def _gal_store_put(link: str, street: Optional[str], urls: list) -> None:
+    """Pārbaudīta ss.lv galerija → globāls krājums (saite → bildes + adrese + datums). ss.lv saites pārizmanto: kad tajā
+    jau ir cits sludinājums, agrākā, šai adresei pārbaudītā galerija joprojām ir šīs telpas bildes (Tēraudlietuves 22
+    306. kab., Raimonds 2026-11-29: «pirmīt bija birojs no ss.lv, kāpēc vairs nav?»)."""
+    if not urls:
+        return
+    try:
+        p = _gal_store_path()
+        store = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        store[link] = {"urls": list(urls), "street": street, "at": _now().strftime("%Y-%m-%d")}
+        p.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        logger.warning("partner_intake: galeriju krājums %s: %s", link, e)
+
+
+def _sslv_gallery_fallback(link: str, street_for: Optional[str]) -> Optional[dict]:
+    """Agrāk šai adresei pārbaudītā galerija šai saitei: globālais krājums vai vecāku ieplūžu keši (ieplūdes adrese = šī).
+    Atgriež {"urls", "street", "at"} vai None."""
+    stem = _addr_stem(street_for)
+    if not stem:
+        return None
+    try:
+        p = _gal_store_path()
+        store = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        e = store.get(link)
+        if e and e.get("urls") and _addr_stem(e.get("street")) == stem:
+            return e
+    except Exception:
+        pass
+    for cache_p in sorted(INTAKE_DIR.glob("*/sslv_gallery_cache.json"), reverse=True):
+        try:
+            c = json.loads(cache_p.read_text(encoding="utf-8"))
+            urls = c.get(link)
+            if not urls or not isinstance(urls, list) or link in (c.get("__why__") or {}):
+                continue
+            rep_p = cache_p.parent / "report.json"
+            if not rep_p.is_file():
+                continue
+            streets = [a.get("street") for a in (json.loads(rep_p.read_text(encoding="utf-8")).get("addresses") or [])]
+            if any(_addr_stem(s) == stem for s in streets if s):
+                n = cache_p.parent.name
+                return {"urls": urls, "street": street_for, "at": f"{n[:4]}-{n[4:6]}-{n[6:8]}" if len(n) >= 8 and n[:8].isdigit() else n}
+        except Exception:
+            continue
+    return None
+
+
 def _sslv_live_matches(html_doc: str, street: Optional[str], unit: dict) -> tuple[bool, str]:
     """Dzīvā ss.lv lapa TAGAD (ne mūsu inbox kopija): vai iela+nr un platība sakrīt ar telpu?
     ss.lv linkus pārizmanto citiem sludinājumiem (Spire B171 198 m² → links tagad «Piena 2, 46 m²», Raimonds
@@ -4069,7 +4120,15 @@ def unit_image_candidates(intake_id: str, idx: str, prepare: bool = False, pick:
                 ok, why = _sslv_live_matches(html_doc, street_for, unit)
                 verified.add(link)
                 ver_p.write_text(json.dumps(sorted(verified)), encoding="utf-8")
-                if not ok:
+                fb = None if ok else _sslv_gallery_fallback(link, street_for)
+                fb_alive = _alive_sslv_images(fb["urls"]) if fb else []
+                if not ok and fb_alive:
+                    # saite tagad rāda citu sludinājumu (pārizmantota/noņemta), bet agrāk šai adresei pārbaudītā galerija
+                    # joprojām ir šīs telpas bildes → ņem tās (Raimonds 2026-11-29)
+                    cache[link] = fb_alive
+                    why_map.pop(link, None)
+                    out["sslv_note"] = f"ss.lv saitē tagad cits sludinājums ({why}) — bildes no agrākās versijas ({fb.get('at')}), kad tā bija šī telpa"
+                elif not ok:
                     cache[link] = []
                     empty_at[link] = now_ts + 86400 * 30   # adrese nesakrīt — noteikti nē, nepārbauda (ja vien adrese nemainās)
                     why_map[link] = {"why": why, "street": street_for}
@@ -4084,6 +4143,7 @@ def unit_image_candidates(intake_id: str, idx: str, prepare: bool = False, pick:
                         continue
                     cache[link] = alive
                     why_map.pop(link, None)
+                    _gal_store_put(link, street_for, alive)
                     if not alive:
                         empty_at[link] = now_ts
             except Exception as e:
@@ -4099,6 +4159,18 @@ def unit_image_candidates(intake_id: str, idx: str, prepare: bool = False, pick:
             # vecs kešs ar mirušām bildēm (pirms 2026-10-26 pārbaudes) → pārvērtē
             cache[link] = _alive_sslv_images(cache[link])
             cache_p.write_text(json.dumps(cache), encoding="utf-8")
+        elif not cache.get(link) and why_map.get(link):
+            # jau kešā noraidīts (saitē cits sludinājums) — ieplūdes, kas skenētas pirms krājuma: agrākā pārbaudītā galerija
+            fb = _sslv_gallery_fallback(link, street_for)
+            fb_alive = _alive_sslv_images(fb["urls"]) if fb else []
+            if fb_alive:
+                cache[link] = fb_alive
+                out["sslv_note"] = f"ss.lv saitē tagad cits sludinājums ({why_map[link].get('why')}) — bildes no agrākās versijas ({fb.get('at')}), kad tā bija šī telpa"
+                why_map.pop(link, None)
+                empty_at.pop(link, None)
+                cache["__empty_at__"] = empty_at
+                cache["__why__"] = why_map
+                cache_p.write_text(json.dumps(cache), encoding="utf-8")
         if cache.get(link):
             out["sslv"] = cache[link]
             out["sslv_link"] = link if link.startswith("http") else f"https://www.{link}"
