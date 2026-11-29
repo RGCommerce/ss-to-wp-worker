@@ -3001,6 +3001,97 @@ def _google_district(street: Optional[str], city: Optional[str]) -> str:
     return ""
 
 
+def refresh_intake(intake_id: str) -> dict:
+    """Pārrēķina neapstiprinātas ieplūdes atskaiti (tikai DB sakritības, bez AI) — pēc citas ieplūdes apstiprināšanas
+    vai atverot panelī, lai tā VIENMĒR ir aktuāla (Raimonds 2026-11-29: Ganību dambis 63 pēc apstiprināšanas atkal
+    prasīja apstiprināt 14 «jaunas», kas jau bija izveidotas). Ja vairs nav ko darīt → «nochange» (sarakstā pazūd)."""
+    d = INTAKE_DIR / intake_id
+    mp = d / "meta.json"
+    try:
+        meta = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:
+        return {"refreshed": False}
+    if meta.get("status") not in ("new", "ready") or not (d / "analysis.json").is_file():
+        return {"refreshed": False}
+    try:
+        report = reconcile(intake_id)
+    except Exception as e:
+        logger.warning("partner_intake: refresh %s: %s", intake_id, e)
+        return {"refreshed": False, "error": str(e)[:200]}
+    import partner_drive
+    act = partner_drive._actionable(report)
+    if not act["any"] and meta.get("source") in ("sheet", "web", "drive", "sslv"):
+        try:
+            meta = json.loads(mp.read_text(encoding="utf-8"))
+            meta["status"] = "nochange"
+            meta["nochange_at"] = _now().isoformat()
+            mp.write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception as e:
+            logger.warning("partner_intake: refresh nochange %s: %s", intake_id, e)
+    return {"refreshed": True, "actionable": act, "status": meta.get("status")}
+
+
+def _address_stems(report: dict) -> set:
+    out = set()
+    for a in (report or {}).get("addresses") or []:
+        st = _addr_stem(a.get("street") or (a.get("bp") or {}).get("full_address"))
+        if st:
+            out.add(st)
+    return out
+
+
+def refresh_siblings(intake_id: str) -> list[str]:
+    """Pēc apstiprināšanas: citas neapstiprinātās ieplūdes par to pašu adresi (tas pats automātiskais avots vai tā pati
+    ēka) pārrēķina — izveidotās telpas tajās kļūst «jau DB», un ja nekā cita nav, ieplūde pazūd."""
+    d = INTAKE_DIR / intake_id
+    try:
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    stems = _address_stems(report)
+    src = meta.get("drive_source_id")
+    done: list[str] = []
+    cands = set()
+    if meta.get("superseded_by"):
+        cands.add(meta["superseded_by"])
+    for p in INTAKE_DIR.glob("*/meta.json"):
+        if p.parent.name != intake_id:
+            cands.add(p.parent.name)
+    for iid in sorted(cands):
+        mp = INTAKE_DIR / iid / "meta.json"
+        try:
+            m = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if m.get("status") not in ("new", "ready"):
+            continue
+        same_src = bool(src) and m.get("drive_source_id") == src
+        try:
+            r = json.loads((INTAKE_DIR / iid / "report.json").read_text(encoding="utf-8"))
+        except Exception:
+            r = {}
+        if not (stems & _address_stems(r)) and not (same_src and iid == meta.get("superseded_by")):
+            continue
+        res = refresh_intake(iid)
+        if res.get("refreshed"):
+            done.append(iid)
+    return done
+
+
+def last_apply_at() -> Optional[str]:
+    """Jaunākais apstiprinājums (visām ieplūdēm) — vai kopš atskaites kaut kas varētu būt mainījies."""
+    best = None
+    for p in INTAKE_DIR.glob("*/meta.json"):
+        try:
+            at = json.loads(p.read_text(encoding="utf-8")).get("applied_at")
+        except Exception:
+            continue
+        if at and (best is None or at > best):
+            best = at
+    return best
+
+
 def apply(intake_id: str, decisions: dict, requested_by: Optional[str], wp_user_id: int = 0,
           dry_run: bool = False) -> dict:
     """decisions = {"units": {"<idx>": "create"|"update"|"skip"|"keep"}, "missing": {"<listing_id>": "occupied"|"skip"},
@@ -3428,6 +3519,13 @@ def apply(intake_id: str, decisions: dict, requested_by: Optional[str], wp_user_
     # bildes (ss.lv lejupielāde + Seedream) aizņem minūtes → fonā, lai apstiprināšana atbild uzreiz
     start_images_job(intake_id, image_jobs)
     result["images_status"] = meta["images_status"]
+    # citas neapstiprinātās ieplūdes par šo adresi → pārrēķina fonā (izveidotās telpas tajās = «jau DB»; ja nekā cita
+    # nav, pazūd no saraksta) — Raimonds 2026-11-29: «ja vienreiz apstiprinu un nekā jauna nav, viņš nevar rasties»
+    try:
+        import threading
+        threading.Thread(target=refresh_siblings, args=(intake_id,), name=f"pi-refresh-{intake_id}", daemon=True).start()
+    except Exception as e:
+        logger.warning("partner_intake: refresh siblings %s: %s", intake_id, e)
     return result
 
 

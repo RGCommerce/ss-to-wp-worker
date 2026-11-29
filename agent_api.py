@@ -1589,6 +1589,15 @@ def partner_intake_get(intake_id: str, _auth: None = Depends(require_token)) -> 
         raise HTTPException(404, "Nav tāda piedāvājuma")
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     report = json.loads((d / "report.json").read_text(encoding="utf-8")) if (d / "report.json").is_file() else None
+    # atverot VIENMĒR aktuāla (Raimonds 2026-11-29): ja kopš atskaites kāda ieplūde apstiprināta → pārrēķina (bez AI)
+    try:
+        if (meta.get("status") in ("new", "ready") and report and meta.get("source") in ("sheet", "web", "drive", "sslv")
+                and (partner_intake.last_apply_at() or "") > str(report.get("generated_at") or "")):
+            if partner_intake.refresh_intake(intake_id).get("refreshed"):
+                meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+                report = json.loads((d / "report.json").read_text(encoding="utf-8"))
+    except Exception as e:
+        logger.warning("partner_intake_get refresh %s: %s", intake_id, e)
     body = (d / "body.txt").read_text(encoding="utf-8")[:20000] if (d / "body.txt").is_file() else ""
     return {"ok": True, "meta": meta, "report": report, "body": body}
 
