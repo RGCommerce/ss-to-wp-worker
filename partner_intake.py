@@ -605,11 +605,28 @@ def build_ai_input(intake_dir: Path, meta: dict) -> tuple[str, list[dict]]:
             same.setdefault("geo", []).append(geo)
             continue
         links.append({**fl, "id": f"L{len(links) + 1}", "rows": [fl["row_text"]], "geo": [geo]})
-    # mājaslapas skenējums (partner_web): telpu lapas ar bildēm kā saites L1.. tādā pašā secībā kā body tekstā
+    # PDF/e-pasta saites uz partnera mājaslapas sludinājumiem («Skatīt sludinājumu ›» — Abava 2026-11-30, 25 saites ar
+    # 10 foto katrā) → lapas bildes kā saites (web_links.json), piesaiste telpai pēc URL/rindas platības un stāva
     wl_p = intake_dir / "web_links.json"
+    try:
+        web_rows = _web_page_links(found_links, links)
+        if web_rows:
+            old = []
+            if wl_p.is_file():
+                try:
+                    old = json.loads(wl_p.read_text(encoding="utf-8"))
+                except Exception:
+                    old = []
+            have = {x.get("url") for x in old}
+            wl_p.write_text(json.dumps(old + [r for r in web_rows if r["url"] not in have], ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        logger.warning("partner_intake: web lapu saites: %s", e)
+    # mājaslapas skenējums (partner_web): telpu lapas ar bildēm kā saites L1.. tādā pašā secībā kā body tekstā
     if wl_p.is_file():
         try:
             for wl in json.loads(wl_p.read_text(encoding="utf-8")):
+                if any(x.get("url") == wl.get("url") for x in links):
+                    continue   # jau pievienota (PDF saite ar ģeometriju)
                 links.append({"url": wl["url"], "source": "mājaslapa", "page": None, "id": f"L{len(links) + 1}",
                               "rows": [wl.get("row_text") or ""], "geo": [{"areas": [], "floor": None, "rents": []}], "kind": "web"})
         except Exception:
@@ -4711,6 +4728,50 @@ def _floor_num(x) -> Optional[int]:
     if "pagrab" in s or "cokol" in s or s.strip().startswith("0"):
         return 0
     return None
+
+
+def _web_page_links(found_links: list[dict], links: list[dict]) -> list[dict]:
+    """E-pasta/PDF saites uz partnera mājaslapas sludinājumiem → lapas bildes. Papildina `links` (links.json ieraksti ar
+    ģeometriju no PDF rindas vai URL: «B15_Melluzu17_2.stavs_birojs 230m2» → 230 m², 2. st) un atgriež web_links.json
+    rindas (bilžu URL, ko fetch_link lejupielādē). Lapas bez bildēm izlaiž."""
+    import link_media
+    import partner_web
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import unquote_plus
+    seen: dict[str, dict] = {}
+    for fl in found_links:
+        u = fl.get("url") or ""
+        if link_media.is_web_page(u) and u not in seen and not any(x.get("url") == u for x in links):
+            seen[u] = fl
+    if not seen:
+        return []
+
+    def _one(u: str):
+        try:
+            det = partner_web.fetch_details([{"url": u, "row": seen[u].get("row_text") or ""}])
+            return u, (det or [None])[0]
+        except Exception as e:
+            logger.info("partner_intake: web lapa %s: %s", u, e)
+            return u, None
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        res = dict(ex.map(_one, list(seen)[:MAX_LINKS_FETCH]))
+    rows: list[dict] = []
+    for u, fl in seen.items():
+        det = res.get(u)
+        if not det or not det.get("images"):
+            continue
+        hint = unquote_plus(u.split("?", 1)[-1]) if "?" in u else unquote_plus(u.rsplit("/", 1)[-1])
+        areas = [float(m.group(1).replace(",", ".")) for m in re.finditer(r"(\d{1,5}(?:[.,]\d{1,2})?)\s*m2", hint, re.I)]
+        fm = re.search(r"(\d{1,2})\.?\s*st[aā]vs", hint, re.I)
+        geo = {"areas": list(fl.get("row_areas") or areas), "floor": fl.get("row_floor") or (fm.group(1) if fm else None),
+               "rents": list(fl.get("row_rents") or [])}
+        row_text = f"{fl.get('row_text') or ''} ‖ {hint}"[:400]
+        links.append({"url": u, "source": fl.get("source") or "pdf", "page": fl.get("page"), "id": f"L{len(links) + 1}",
+                      "rows": [row_text], "geo": [geo], "kind": "web"})
+        rows.append({"url": u, "source": "pdf", "page": fl.get("page"), "row_text": row_text[:300], "kind": "web",
+                     "images": det["images"], "pdfs": det.get("pdfs") or []})
+    return rows
 
 
 def _assign_links_by_geometry(intake_id: str, analysis: dict) -> dict:

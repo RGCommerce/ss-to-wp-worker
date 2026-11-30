@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +48,8 @@ def classify_url(url: str) -> Optional[tuple[str, str]]:
 
 
 def _get(url: str, timeout: int = 40) -> bytes:
+    if " " in url:
+        url = urllib.parse.quote(url, safe=":/?&=%+#@;,")   # Abava: «/classifieds/B15_… 230m2/1.jpg» (atstarpe ceļā)
     req = urllib.request.Request(url, headers=UA)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(MAX_BYTES + 1)
