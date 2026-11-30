@@ -2464,6 +2464,16 @@ def reconcile(intake_id: str, analysis: Optional[dict] = None) -> dict:
         _apply_memory(meta, report)
     except Exception as e:
         logger.warning("partner_intake: lēmumu atmiņa %s: %s", intake_id, e)
+    # 0 telpas, pielikuma nav, bet tekstā «pielikumā» → pārsūtīta ATBILDE bez PDF (Abava 2026-11-30: Raimonds pārsūtīja
+    # savu «Re:», oriģinālais PDF nenāca līdzi) → skaidrs iemesls panelī
+    try:
+        if report["summary"]["units"] == 0 and not (meta.get("attachments") or []) and meta.get("source") in (None, "imap", "email", "upload"):
+            _body = (d / "body.txt").read_text(encoding="utf-8") if (d / "body.txt").is_file() else ""
+            if re.search(r"pielikum|attach", _body, re.I):
+                report.setdefault("warnings", []).append(
+                    "E-pastam nav pielikuma — tekstā minēts «pielikumā», bet PDF nenāca līdzi (pārsūtīta atbilde). Pārsūti oriģinālo partnera vēstuli ar PDF.")
+    except Exception:
+        pass
     (d / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     meta["status"] = "ready"
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
