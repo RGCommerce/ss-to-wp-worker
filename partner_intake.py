@@ -511,7 +511,46 @@ def _pdf_parts(path: Path, budget: dict) -> tuple[str, list[dict]]:
     return text, images
 
 
+def _xls_legacy_text(path: Path) -> str:
+    """Vecais Excel (.xls, BIFF/OLE2 — A Biroji 2026-11-26): openpyxl to nelasa → xlrd. Tas pats formāts kā _xlsx_text."""
+    import xlrd
+    wb = xlrd.open_workbook(str(path))
+    names = wb.sheet_names()
+    year = str(_now().year)
+    pick = [n for n in names if year in n] or []
+    pick = list(dict.fromkeys(pick + names[-2:])) if len(names) > 6 else names
+    out = [f"[{path.name}] lapas: {', '.join(names)} — nolasītas: {', '.join(pick)}"]
+    for n in pick:
+        sh = wb.sheet_by_name(n)
+        rows = []
+        for r in range(sh.nrows):
+            vals = []
+            for c in range(sh.ncols):
+                v = sh.cell_value(r, c)
+                if isinstance(v, float) and v == int(v):
+                    v = int(v)
+                vals.append("" if v in (None, "") else str(v).strip())
+            if not any(vals):
+                continue
+            rows.append(" | ".join(vals).rstrip(" |"))
+            if len(rows) >= 300:
+                rows.append("… (apgriezts)")
+                break
+        out.append(f"--- lapa «{n}» ---\n" + "\n".join(rows))
+    return "\n".join(out)
+
+
 def _xlsx_text(path: Path) -> str:
+    try:
+        head = path.read_bytes()[:8]
+    except Exception:
+        head = b""
+    if head.startswith(b"\xd0\xcf\x11\xe0") or (path.suffix.lower() == ".xls" and not head.startswith(b"PK")):
+        # vecais .xls (OLE2) — openpyxl met InvalidFileException → tabula pazuda, 0 telpas (A Biroji, Ieva 2026-12-04)
+        try:
+            return _xls_legacy_text(path)
+        except Exception as e:
+            return f"[{path.name}: vecais Excel (.xls) nenolasās: {type(e).__name__}]"
     try:
         import openpyxl
         wb = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
